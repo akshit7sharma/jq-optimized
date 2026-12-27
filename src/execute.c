@@ -160,14 +160,14 @@ static void frame_pop(struct jq_state* jq) {
   jq->curr_frame = stack_pop_block(&jq->stk, jq->curr_frame, frame_size(fp->bc));
 }
 
-void stack_push(jq_state *jq, jv val) {
+static inline void stack_push(jq_state *jq, jv val) {
   assert(jv_is_valid(val));
   jq->stk_top = stack_push_block(&jq->stk, jq->stk_top, sizeof(jv));
   jv* sval = stack_block(&jq->stk, jq->stk_top);
   *sval = val;
 }
 
-jv stack_pop(jq_state *jq) {
+static inline jv stack_pop(jq_state *jq) {
   jv* sval = stack_block(&jq->stk, jq->stk_top);
   jv val = *sval;
   if (!stack_pop_will_free(&jq->stk, jq->stk_top)) {
@@ -180,7 +180,7 @@ jv stack_pop(jq_state *jq) {
 
 // Like stack_pop(), but assert !stack_pop_will_free() and replace with
 // jv_null() on the stack.
-jv stack_popn(jq_state *jq) {
+static inline jv stack_popn(jq_state *jq) {
   jv* sval = stack_block(&jq->stk, jq->stk_top);
   jv val = *sval;
   if (!stack_pop_will_free(&jq->stk, jq->stk_top)) {
