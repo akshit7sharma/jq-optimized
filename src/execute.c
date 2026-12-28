@@ -16,6 +16,7 @@
 #include "jq.h"
 #include "builtin.h"
 #include "linker.h"
+#include "jv_private.h"
 
 struct jq_state {
   void (*nomem_handler)(void *);
