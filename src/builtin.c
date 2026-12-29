@@ -2387,9 +2387,8 @@ static const char jq_builtins[] = {
   '\0',
 };
 
-static block gen_builtin_list(block builtins) {
-  jv list = jv_array_append(block_list_funcs(builtins, 1), jv_string("builtins/0"));
-  return BLOCK(builtins, gen_function("builtins", gen_noop(), gen_const(list)));
+static jv builtin_list(block builtins) {
+  return jv_array_append(block_list_funcs(builtins, 1), jv_string("builtins/0"));
 }
 
 int builtins_bind(jq_state *jq, block* bb) {
@@ -2401,7 +2400,14 @@ int builtins_bind(jq_state *jq, block* bb) {
 
   builtins = bind_bytecoded_builtins(builtins);
   builtins = gen_cbinding(function_list, sizeof(function_list)/sizeof(function_list[0]), builtins);
-  builtins = gen_builtin_list(builtins);
+
+  // builtins/0 is the last definition, so block_bind_referenced() would
+  // bind it first, against the program alone. Do that step here with a
+  // placeholder, and build the (costly) list of all builtin names only
+  // when the program actually uses builtins/0.
+  block list_fn = gen_function("builtins", gen_noop(), gen_const(jv_null()));
+  if (block_bind_referenced_one(list_fn, bb, OP_IS_CALL_PSEUDO))
+    block_function_set_const(list_fn, builtin_list(builtins));
 
   *bb = block_bind_referenced(builtins, *bb, OP_IS_CALL_PSEUDO);
   return nerrors;

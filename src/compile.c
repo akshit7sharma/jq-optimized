@@ -430,6 +430,35 @@ block block_bind_referenced(block binder, block body, int bindflags) {
   return body;
 }
 
+/*
+ * One step of block_bind_referenced() for a single definition: bind it
+ * into *body if anything there refers to it, otherwise free it. Returns 1
+ * when it was referenced (it is then prepended to *body).
+ */
+int block_bind_referenced_one(block binder, block* body, int bindflags) {
+  assert(block_is_single(binder));
+  assert(block_has_only_binders(binder, bindflags));
+  bindflags |= OP_HAS_BINDING;
+  if (block_bind_subblock(binder, *body, bindflags, 0) == 0) {
+    block_free(binder);
+    return 0;
+  }
+  *body = BLOCK(binder, *body);
+  return 1;
+}
+
+/*
+ * Replace the constant returned by a function made with
+ * gen_function(name, gen_noop(), gen_const(...)).
+ */
+void block_function_set_const(block fn, jv constant) {
+  assert(block_is_single(fn) && fn.first->op == CLOSURE_CREATE);
+  inst* k = fn.first->subfn.first;
+  assert(k && k == fn.first->subfn.last && k->op == LOADK);
+  jv_free(k->imm.constant);
+  k->imm.constant = constant;
+}
+
 block block_bind_self(block binder, int bindflags) {
   assert(block_has_only_binders(binder, bindflags));
   bindflags |= OP_HAS_BINDING;
