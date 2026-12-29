@@ -2387,12 +2387,78 @@ static const char jq_builtins[] = {
   '\0',
 };
 
-static block gen_builtin_list(block builtins) {
-  jv list = jv_array_append(block_list_funcs(builtins, 1), jv_string("builtins/0"));
-  return BLOCK(builtins, gen_function("builtins", gen_noop(), gen_const(list)));
+static jv builtin_list(block builtins) {
+  return jv_array_append(block_list_funcs(builtins, 1), jv_string("builtins/0"));
 }
 
-int builtins_bind(jq_state *jq, block* bb) {
+/*
+ * The jq-coded builtins (builtin.jq) used to be parsed in full on every
+ * start, and the definitions the program does not use were then freed:
+ * most of the work of a small jq call. Instead, find where each top-level
+ * definition starts (every one begins a line with "def ") and parse only
+ * the definitions the program refers to, in exactly the order that
+ * block_bind_referenced() would have bound them.
+ *
+ * A definition is parsed from a copy of builtin.jq in which everything
+ * before it is blanked out (newlines kept), so source offsets and line
+ * numbers are the same as in a full parse.
+ */
+struct builtin_def {
+  int start, end;
+  char name[64];
+  int nformals;
+};
+
+static int scan_builtin_defs(struct builtin_def* defs, int max) {
+  const char* src = jq_builtins;
+  int len = sizeof(jq_builtins) - 1;
+  int n = 0;
+  for (int pos = 0; pos < len; ) {
+    if ((pos == 0 || src[pos-1] == '\n') && !strncmp(src + pos, "def ", 4)) {
+      if (n == max) return -1;
+      if (n > 0) defs[n-1].end = pos;
+      struct builtin_def* d = &defs[n++];
+      d->start = pos;
+      int p = pos + 4, k = 0;
+      while (p < len && src[p] != ':' && src[p] != '(' && src[p] != ' ') {
+        if (k + 1 >= (int)sizeof(d->name)) return -1;
+        d->name[k++] = src[p++];
+      }
+      d->name[k] = 0;
+      while (p < len && src[p] == ' ') p++;
+      d->nformals = 0;
+      if (p < len && src[p] == '(') {
+        d->nformals = 1;
+        for (p++; p < len && src[p] != ')'; p++)
+          if (src[p] == ';') d->nformals++;
+      }
+      if (k == 0) return -1;
+    }
+    const char* nl = memchr(src + pos, '\n', len - pos);
+    if (!nl) break;
+    pos = nl - src + 1;
+  }
+  if (n > 0) defs[n-1].end = len;
+  return n;
+}
+
+static block parse_builtin_def(jq_state *jq, const struct builtin_def* d) {
+  char* buf = jv_mem_alloc(d->end);
+  for (int i = 0; i < d->start; i++)
+    buf[i] = jq_builtins[i] == '\n' ? '\n' : ' ';
+  memcpy(buf + d->start, jq_builtins + d->start, d->end - d->start);
+  struct locfile* src = locfile_init(jq, "<builtin>", buf, d->end);
+  jv_mem_free(buf);
+  block def;
+  int nerrors = jq_parse_library(src, &def);
+  assert(!nerrors);
+  (void)nerrors;
+  locfile_free(src);
+  assert(block_is_single(def));
+  return def;
+}
+
+static int builtins_bind_full(jq_state *jq, block* bb, block list_fn) {
   block builtins;
   struct locfile* src = locfile_init(jq, "<builtin>", jq_builtins, sizeof(jq_builtins)-1);
   int nerrors = jq_parse_library(src, &builtins);
@@ -2401,8 +2467,38 @@ int builtins_bind(jq_state *jq, block* bb) {
 
   builtins = bind_bytecoded_builtins(builtins);
   builtins = gen_cbinding(function_list, sizeof(function_list)/sizeof(function_list[0]), builtins);
-  builtins = gen_builtin_list(builtins);
-
+  block_function_set_const(list_fn, builtin_list(builtins));
   *bb = block_bind_referenced(builtins, *bb, OP_IS_CALL_PSEUDO);
   return nerrors;
+}
+
+int builtins_bind(jq_state *jq, block* bb) {
+  // builtins/0 is the last definition, so block_bind_referenced() would
+  // bind it first, against the program alone. Do that step here with a
+  // placeholder. Its constant (the names of every builtin) needs the full
+  // parse, so a program that calls builtins takes the original path.
+  block list_fn = gen_function("builtins", gen_noop(), gen_const(jv_null()));
+  if (block_bind_referenced_one(list_fn, bb, OP_IS_CALL_PSEUDO))
+    return builtins_bind_full(jq, bb, list_fn);
+
+  struct builtin_def defs[256];
+  int ndefs = scan_builtin_defs(defs, sizeof(defs)/sizeof(defs[0]));
+  assert(ndefs > 0);
+
+  for (int k = ndefs - 1; k >= 0; k--) {
+    block stub = gen_function_stub(defs[k].name, defs[k].nformals);
+    if (block_bind_stub(stub, *bb, OP_IS_CALL_PSEUDO) == 0) {
+      block_free(stub);
+      continue;
+    }
+    block def = parse_builtin_def(jq, &defs[k]);
+    block_rebind(*bb, stub, def);
+    block_free(stub);
+    *bb = BLOCK(def, *bb);
+  }
+
+  block rest = bind_bytecoded_builtins(gen_noop());
+  rest = gen_cbinding(function_list, sizeof(function_list)/sizeof(function_list[0]), rest);
+  *bb = block_bind_referenced(rest, *bb, OP_IS_CALL_PSEUDO);
+  return 0;
 }
