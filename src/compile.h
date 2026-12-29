@@ -72,6 +72,11 @@ int block_has_main(block);
 int block_is_single(block b);
 block block_bind_library(block binder, block body, int bindflags, const char* libname);
 block block_bind_referenced(block binder, block body, int bindflags);
+int block_bind_referenced_one(block binder, block* body, int bindflags);
+void block_function_set_const(block fn, jv constant);
+block gen_function_stub(const char* name, int nformals);
+int block_bind_stub(block stub, block body, int bindflags);
+void block_rebind(block body, block from, block to);
 block block_bind_self(block binder, int bindflags);
 block block_drop_unreferenced(block body);
 

@@ -430,6 +430,70 @@ block block_bind_referenced(block binder, block body, int bindflags) {
   return body;
 }
 
+/*
+ * One step of block_bind_referenced() for a single definition: bind it
+ * into *body if anything there refers to it, otherwise free it. Returns 1
+ * when it was referenced (it is then prepended to *body).
+ */
+int block_bind_referenced_one(block binder, block* body, int bindflags) {
+  assert(block_is_single(binder));
+  assert(block_has_only_binders(binder, bindflags));
+  bindflags |= OP_HAS_BINDING;
+  if (block_bind_subblock(binder, *body, bindflags, 0) == 0) {
+    block_free(binder);
+    return 0;
+  }
+  *body = BLOCK(binder, *body);
+  return 1;
+}
+
+/*
+ * Replace the constant returned by a function made with
+ * gen_function(name, gen_noop(), gen_const(...)).
+ */
+void block_function_set_const(block fn, jv constant) {
+  assert(block_is_single(fn) && fn.first->op == CLOSURE_CREATE);
+  inst* k = fn.first->subfn.first;
+  assert(k && k == fn.first->subfn.last && k->op == LOADK);
+  jv_free(k->imm.constant);
+  k->imm.constant = constant;
+}
+
+/*
+ * Helpers for binding a definition lazily: bind a placeholder that has the
+ * same name and arity, and if anything referred to it, swap in the real
+ * definition afterwards.
+ */
+block gen_function_stub(const char* name, int nformals) {
+  inst* i = inst_new(CLOSURE_CREATE);
+  i->symbol = strdup(name);
+  i->nformals = nformals;
+  i->any_unbound = 0;
+  return inst_block(i);
+}
+
+int block_bind_stub(block stub, block body, int bindflags) {
+  assert(block_is_single(stub));
+  return block_bind_subblock(stub, body, bindflags | OP_HAS_BINDING, 0);
+}
+
+static void block_rebind_inner(block body, inst* from, inst* to) {
+  for (inst* i = body.first; i; i = i->next) {
+    if (i->bound_by == from)
+      i->bound_by = to;
+    block_rebind_inner(i->subfn, from, to);
+    block_rebind_inner(i->arglist, from, to);
+  }
+}
+
+void block_rebind(block body, block from, block to) {
+  assert(block_is_single(from) && block_is_single(to));
+  assert(!strcmp(from.first->symbol, to.first->symbol));
+  assert(from.first->nformals == to.first->nformals);
+  block_rebind_inner(body, from.first, to.first);
+  to.first->bound_by = to.first;
+}
+
 block block_bind_self(block binder, int bindflags) {
   assert(block_has_only_binders(binder, bindflags));
   bindflags |= OP_HAS_BINDING;
